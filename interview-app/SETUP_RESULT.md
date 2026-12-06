@@ -35,5 +35,27 @@
      - CLI環境から YouTube 等の音声を実再生しながらのリアルタイム文字起こし確認までは環境上の理由で未実施。
 
 ## 残った問題
-- 実利用時、`scripts\start_windows.bat` には `ISA_OLLAMA_MODEL` が設定されていないため、メモリ 16 GB 未満のこのPCでは起動前に `set ISA_OLLAMA_MODEL=qwen2.5:3b-instruct-q4_K_M` を設定して起動する必要がある（未設定時は既定の `qwen2.5:7b-instruct-q4_K_M` を参照する）。
-- (c) WASAPIループバックでの実音声（動画再生等）を使った文字起こし確認は、対話環境での手動再生確認が別途必要。
+- 実機のスマートフォン端末を用いたカメラでの QR コード読み取り確認（PC側エージェントからは実機スマホを操作できないため未実施。LAN IP 経由の QR 生成・WebSocket 到達・2クライアント同期は下記追記の通り確認済み）。
+
+## 追記：追加検証結果（2026-12-06）
+
+### 1. 起動スクリプトの修正（`scripts/start_windows.bat`）
+- `call .venv\Scripts\activate.bat` の直後に、`if not defined ISA_OLLAMA_MODEL set ISA_OLLAMA_MODEL=qwen2.5:3b-instruct-q4_K_M` を追記し、コミット・push 済み（`5d8cb9e`）。
+- 環境変数未設定のまま `scripts\start_windows.bat` を起動し、`/api/system/status` にて `"ollama_model": "qwen2.5:3b-instruct-q4_K_M"`、`"generator": "ollama"` で起動することを確認した。
+
+### 2. 実音声での WASAPI ループバック文字起こしテスト
+- **発見・修正した不具合（`app/vad.py`）**：
+  - 初回テスト時、`WasapiLoopbackSource`（48kHz→16kHz リサンプリング後 1 チャンク 341 サンプル）に対し、`Segmenter.feed()` が 1 フレーム長（480 サンプル）未満のチャンクを余りバッファに保持せず読み飛ばしていたため、ループバック音声が文字起こしに一切流れない問題を確認した。
+  - `Segmenter` に余りサンプルバッファ（`self._rem`）を追加してチャンク境界をまたいで 480 サンプル単位で処理するよう修正し、単体確認（341 サンプル×100＋無音60で発話区間確定）のうえ再テストを実施した。
+- **再テスト結果（`Microsoft Haruka Desktop` 日本語音声 約49.3秒を再生しながら計測）**：
+  - リアルタイム文字起こし：成功（`transcript_interim` 10件、`transcript_final` 4件を受信）。
+  - 質問判定・回答生成・表示：成功。
+    - 非質問の挨拶（「本日はお忙しい中〜これからいくつかの質問をさせていただきます。」）は `question_skipped` として適切にスキップ。
+    - 質問（「まず最初に簡単な自己紹介と〜」「次に今回の転職を決意された〜」）で回答生成イベント（`answer_start` / `answer_points` / `answer_chunk` / `answer_done`）を受信。
+    - 未登録質問（「これまでの仕事の中で、一番工夫して成果を出した経験は何ですか?」）では Ollama（`qwen2.5:3b-instruct-q4_K_M`）による `source_kind: "ai"` の要点・ストリーミング回答生成を確認（なお、CPU環境で AI 回答生成が逐次実行中の間に再生された最終文は終了待機内に発火しなかったが、ストリーミング中の動作を確認）。
+  - 停止・終了：`POST /api/sessions/{sid}/audio/stop`（`{"stopped":true}`）および `POST /api/sessions/{sid}/end`（`{"ended":true}`）が正常終了することを確認した。
+
+### 3. スマホ接続の確認（LAN 経由同期・QR 生成）
+- QR コード生成：`GET /api/sessions/{sid}/qr?base=http://192.168.11.5:8765` で HTTP 200・PNG 画像（1153 bytes）が返ることを確認した。
+- LAN 接続・同期確認：PC の Wi-Fi IPv4 アドレス（`192.168.11.5:8765`）宛に HTTP（`GET /` → 200）および 2 台目クライアントとしての WebSocket（`ws://192.168.11.5:8765/ws/{sid}?token=...`）で接続でき、PC 側クライアントと同一の `transcript_interim`・`transcript_final`・`question_skipped`・`answer_*` イベントがリアルタイムに完全一致で配信されること（`SYNC_MATCH: True`）を確認した。
+- 実機スマートフォンのカメラで画面の QR コードを読み取る操作自体は、ユーザー側実機での最終確認が必要。

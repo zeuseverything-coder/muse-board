@@ -61,15 +61,20 @@ class Segmenter:
         self.partial_frames = int(partial_sec * 1000 / FRAME_MS)
         self.end_silence_frames = int(end_silence_sec * 1000 / FRAME_MS)
         self.max_frames = int(max_utterance_sec * 1000 / FRAME_MS)
+        self._rem = np.empty(0, dtype=np.float32)
         self._buf = []
         self._speech_frames = 0
         self._trailing_silence = 0
         self._since_partial = 0
     def feed(self, pcm_f32: np.ndarray):
         """Feed arbitrary-length audio; yields (segment_audio, is_final)."""
+        if len(self._rem):
+            pcm_f32 = np.concatenate([self._rem, pcm_f32])
         out = []
+        consumed = 0
         for off in range(0, len(pcm_f32) - self.frame_len + 1, self.frame_len):
             frame = pcm_f32[off:off + self.frame_len]
+            consumed = off + self.frame_len
             speech = self.vad.is_speech(frame)
             if speech:
                 self._buf.append(frame)
@@ -89,8 +94,10 @@ class Segmenter:
                     if self._trailing_silence >= self.end_silence_frames:
                         out.append((np.concatenate(self._buf), True))
                         self._reset()
+        self._rem = pcm_f32[consumed:]
         return out
     def flush(self):
+        self._rem = np.empty(0, dtype=np.float32)
         if self._buf and self._speech_frames > 0:
             seg = np.concatenate(self._buf)
             self._reset()
